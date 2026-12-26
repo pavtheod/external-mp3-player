@@ -1,6 +1,6 @@
 <?php
 /**
- * Settings page: where the MP3 files are.
+ * Settings page: MP3 folder and live player.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -8,7 +8,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Saved settings. Empty values mean "automatic".
+ * Saved settings. An empty folder or address means "automatic".
  *
  * @return array
  */
@@ -16,9 +16,27 @@ function emp_get_settings() {
     $saved = get_option( 'emp_settings', array() );
     $saved = is_array( $saved ) ? $saved : array();
     return array(
-        'folder' => isset( $saved['folder'] ) ? (string) $saved['folder'] : '',
-        'url'    => isset( $saved['url'] ) ? (string) $saved['url'] : '',
+        'folder'        => isset( $saved['folder'] ) ? (string) $saved['folder'] : '',
+        'url'           => isset( $saved['url'] ) ? (string) $saved['url'] : '',
+        'max_silence'   => emp_clean_number( isset( $saved['max_silence'] ) ? $saved['max_silence'] : '', 5, 120, 15 ),
+        'retry_minutes' => emp_clean_number( isset( $saved['retry_minutes'] ) ? $saved['retry_minutes'] : '', 1, 60, 5 ),
     );
+}
+
+/**
+ * Whole number within limits, or the default when nothing valid is given.
+ *
+ * @param mixed $value   Value to check.
+ * @param int   $min     Smallest allowed.
+ * @param int   $max     Largest allowed.
+ * @param int   $default Used for empty or invalid values.
+ * @return int
+ */
+function emp_clean_number( $value, $min, $max, $default ) {
+    if ( ! is_numeric( $value ) ) {
+        return $default;
+    }
+    return (int) max( $min, min( $max, round( (float) $value ) ) );
 }
 
 /** Automatic folder: "audio_mp3", next to the WordPress files. */
@@ -72,8 +90,10 @@ function emp_sanitize_settings( $input ) {
     $url    = isset( $input['url'] ) && is_string( $input['url'] ) ? esc_url_raw( trim( $input['url'] ), array( 'http', 'https' ) ) : '';
 
     return array(
-        'folder' => '' !== $folder ? trailingslashit( wp_normalize_path( $folder ) ) : '',
-        'url'    => '' !== $url ? trailingslashit( $url ) : '',
+        'folder'        => '' !== $folder ? trailingslashit( wp_normalize_path( $folder ) ) : '',
+        'url'           => '' !== $url ? trailingslashit( $url ) : '',
+        'max_silence'   => emp_clean_number( isset( $input['max_silence'] ) ? $input['max_silence'] : '', 5, 120, 15 ),
+        'retry_minutes' => emp_clean_number( isset( $input['retry_minutes'] ) ? $input['retry_minutes'] : '', 1, 60, 5 ),
     );
 }
 
@@ -146,12 +166,20 @@ function emp_render_settings_page() {
     $counts        = $folder_found ? emp_count_mp3_files( $folder ) : array();
     $folder_locked = defined( 'EMP_MAIN_FOLDER' );
     $url_locked    = defined( 'EMP_BASE_URL' );
+    $page_url      = admin_url( 'options-general.php?page=external-mp3-player' );
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only chooses which tab to show.
+    $show_files    = isset( $_GET['tab'] ) && 'files' === $_GET['tab'];
     $example       = $counts ? (string) array_key_first( $counts ) : '/my-folder/';
     ?>
     <div class="wrap">
         <h1>External MP3 Player</h1>
 
-        <h2>Status</h2>
+        <nav class="nav-tab-wrapper">
+            <a href="<?php echo esc_url( $page_url ); ?>" class="nav-tab<?php echo $show_files ? '' : ' nav-tab-active'; ?>">Settings</a>
+            <a href="<?php echo esc_url( add_query_arg( 'tab', 'files', $page_url ) ); ?>" class="nav-tab<?php echo $show_files ? ' nav-tab-active' : ''; ?>">MP3 files</a>
+        </nav>
+
+        <h2><?php echo $show_files ? 'Your folders' : 'Status'; ?></h2>
         <?php if ( $folder_found && $counts ) : ?>
             <div class="notice notice-success inline"><p><strong>Everything is ready.</strong> Found <?php echo (int) array_sum( $counts ); ?> MP3 files in <code><?php echo esc_html( $folder ); ?></code></p></div>
         <?php elseif ( $folder_found ) : ?>
@@ -160,6 +188,7 @@ function emp_render_settings_page() {
             <div class="notice notice-warning inline"><p>The folder <code><?php echo esc_html( $folder ); ?></code> was not found. You need it only for MP3 playlists. The live player works without it.</p></div>
         <?php endif; ?>
 
+        <?php if ( ! $show_files ) : ?>
         <h2>MP3 folder</h2>
         <p>Leave both fields empty if your MP3 files are in a folder named <code>audio_mp3</code>, next to the WordPress files.</p>
         <form method="post" action="options.php">
@@ -184,6 +213,25 @@ function emp_render_settings_page() {
                     </td>
                 </tr>
             </table>
+
+            <h2>Live player: lost signal</h2>
+            <p>When the signal is lost, for example in a tunnel, the player continues by itself. If a listener presses Stop, it never starts again by itself.</p>
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><label for="emp-max-silence">Return to live after</label></th>
+                    <td>
+                        <input type="number" id="emp-max-silence" class="small-text" name="emp_settings[max_silence]" min="5" max="120" step="1" value="<?php echo (int) $settings['max_silence']; ?>"> seconds of silence
+                        <p class="description">Shorter silences: the sound continues from where it stopped, a little behind the live broadcast. Usual value: 15.</p>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><label for="emp-retry-minutes">Keep trying for</label></th>
+                    <td>
+                        <input type="number" id="emp-retry-minutes" class="small-text" name="emp_settings[retry_minutes]" min="1" max="60" step="1" value="<?php echo (int) $settings['retry_minutes']; ?>"> minutes
+                        <p class="description">After that the player stops, and the listener must press Play. Usual value: 5.</p>
+                    </td>
+                </tr>
+            </table>
             <?php submit_button(); ?>
         </form>
 
@@ -196,9 +244,8 @@ function emp_render_settings_page() {
         <code>[external_mp3_playlist folder="<?php echo esc_html( $example ); ?>"]</code></p>
         <p>For more than one folder, separate them with commas: <code>folder="/one/,/two/"</code></p>
 
-        <?php if ( $counts ) : ?>
-            <h2>Your folders</h2>
-            <table class="widefat striped" style="max-width:600px">
+        <?php elseif ( $counts ) : ?>
+            <table class="widefat striped" style="max-width:600px;margin-top:16px">
                 <thead><tr><th>Folder</th><th>MP3 files</th></tr></thead>
                 <tbody>
                 <?php foreach ( $counts as $name => $count ) : ?>

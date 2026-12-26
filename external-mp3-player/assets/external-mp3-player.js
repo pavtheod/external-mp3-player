@@ -1,6 +1,6 @@
 jQuery(document).ready(function($) {
 
-    // VERSION: 3.9.1
+    // VERSION: 4.1.0
     // Fix:
     // 1. Chrome-safe TRUE LIVE stop/restart on page button
     // 2. Android/Chrome media controls now use the SAME true-live logic
@@ -13,11 +13,26 @@ jQuery(document).ready(function($) {
     // 6. (3.9.1) After Stop a short SILENT local sound stays in paused state,
     //    so the phone keeps showing its media controls. It contains no stream
     //    audio: Play always opens a new live connection.
+    // 7. (4.1.0) Lost signal: wait for a short silence, then reconnect to the
+    //    live point by itself. Only the listener's Stop ends the session.
 
     var empPlayerIdCounter = 0;
     var empMediaSessionOwnerId = null;
     var empSilentAudio = null;
     var empSilentUrl = null;
+    var empSilentActive = false; // true only while a lost signal is being restored
+
+    var empConfig = window.empSettings || {};
+
+    // Total silence allowed before jumping back to the live point (seconds)
+    var EMP_MAX_SILENCE = Number(empConfig.maxSilence) > 0 ? Number(empConfig.maxSilence) : 15;
+    // How long to keep trying when there is no signal (minutes)
+    var EMP_RETRY_MS = (Number(empConfig.retryMinutes) > 0 ? Number(empConfig.retryMinutes) : 5) * 60000;
+    // Pauses between attempts, and how long one attempt may take
+    var EMP_RETRY_DELAYS = [0, 2000, 4000, 8000, 10000];
+    var EMP_ATTEMPT_MS = 15000;
+    // A connection counts as good again after playing this long
+    var EMP_STABLE_MS = 10000;
 
     function safeSetActionHandler(action, handler) {
         if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setActionHandler !== 'function') {
@@ -96,6 +111,7 @@ jQuery(document).ready(function($) {
     }
 
     function dropSilentAudio() {
+        empSilentActive = false;
         if (empSilentAudio) {
             var oldSilent = empSilentAudio;
             empSilentAudio = null;
@@ -119,7 +135,9 @@ jQuery(document).ready(function($) {
         }
 
         // Already there (for example Play was pressed without network)
+        empSilentActive = false;
         if (empSilentAudio) {
+            empSilentAudio.pause();
             finish();
             return;
         }
@@ -129,7 +147,9 @@ jQuery(document).ready(function($) {
             empSilentAudio = silent;
 
             silent.addEventListener('playing', function() {
-                silent.pause();
+                if (!empSilentActive) {
+                    silent.pause();
+                }
                 finish();
             });
 
@@ -149,6 +169,35 @@ jQuery(document).ready(function($) {
 
         // Safety net: the old live connection must always be closed
         setTimeout(finish, 1500);
+    }
+
+    /**
+     * While reconnecting, play the silent sound so the phone does not put the
+     * page to sleep behind a locked screen. It ends as soon as the stream is
+     * back, or when we stop trying.
+     * onSystemPause: a call or another app took the sound meanwhile.
+     */
+    function playSilentWhileReconnecting(onSystemPause) {
+        dropSilentAudio();
+
+        try {
+            var silent = new Audio(getSilentUrl());
+            silent.loop = true;
+            empSilentAudio = silent;
+            empSilentActive = true;
+
+            silent.addEventListener('pause', function() {
+                if (empSilentActive && empSilentAudio === silent) {
+                    empSilentActive = false;
+                    onSystemPause();
+                }
+            });
+
+            var silentPromise = silent.play();
+            if (silentPromise && typeof silentPromise.catch === 'function') {
+                silentPromise.catch(function() {});
+            }
+        } catch (e) {}
     }
 
     /**
@@ -281,6 +330,19 @@ jQuery(document).ready(function($) {
         var isLivePlaying = false;
         var sessionId = 1;
 
+        // Lost-signal handling
+        var isReconnecting = false;
+        var lostSince = 0;        // when the current loss began
+        var retryCount = 0;
+        var retryTimer = null;
+        var attemptTimer = null;
+        var monitorTimer = null;
+        var playingSince = 0;
+        var silenceMs = 0;        // total silence since the last connection
+        var stallMs = 0;          // the present silence only
+        var lastWallTime = 0;
+        var lastAudioTime = 0;
+
         var playerId = ++empPlayerIdCounter;
 
         // Optional metadata sources if present
@@ -313,6 +375,18 @@ jQuery(document).ready(function($) {
             $timerDisplay.text('00:00');
         }
 
+        function showTime() {
+            if (isReconnecting || stallMs >= 3000) {
+                $timerDisplay.text('Reconnecting\u2026');
+                return;
+            }
+            var minutes = Math.floor(elapsedSeconds / 60);
+            var seconds = elapsedSeconds % 60;
+            var mm = minutes < 10 ? '0' + minutes : String(minutes);
+            var ss = seconds < 10 ? '0' + seconds : String(seconds);
+            $timerDisplay.text(mm + ':' + ss);
+        }
+
         function startTimer() {
             if (timerInterval) {
                 clearInterval(timerInterval);
@@ -322,11 +396,7 @@ jQuery(document).ready(function($) {
 
             timerInterval = setInterval(function() {
                 elapsedSeconds++;
-                var minutes = Math.floor(elapsedSeconds / 60);
-                var seconds = elapsedSeconds % 60;
-                var mm = minutes < 10 ? '0' + minutes : String(minutes);
-                var ss = seconds < 10 ? '0' + seconds : String(seconds);
-                $timerDisplay.text(mm + ':' + ss);
+                showTime();
             }, 1000);
         }
 
@@ -455,6 +525,8 @@ jQuery(document).ready(function($) {
          * No buffered resume path survives.
          */
         function discardCurrentSession(keepControls) {
+            cancelReconnect();
+            stopMonitor();
             isStarting = false;
             isLivePlaying = false;
 
@@ -489,6 +561,144 @@ jQuery(document).ready(function($) {
 
             isStopping = false;
         }
+
+        /**
+         * Watch for silence while the stream should be playing.
+         * Real time that passes without the sound advancing is silence. This
+         * also works after the phone has put the page to sleep for a while.
+         */
+        function startMonitor() {
+            stopMonitor();
+            playingSince = Date.now();
+            silenceMs = 0;
+            lastWallTime = playingSince;
+            lastAudioTime = audio.currentTime;
+            monitorTimer = setInterval(checkSilence, 1000);
+        }
+
+        function stopMonitor() {
+            if (monitorTimer) {
+                clearInterval(monitorTimer);
+                monitorTimer = null;
+            }
+            stallMs = 0;
+        }
+
+        function checkSilence() {
+            var now = Date.now();
+            var audioTime = audio.currentTime;
+            var missing = (now - lastWallTime) - (audioTime - lastAudioTime) * 1000;
+
+            lastWallTime = now;
+            lastAudioTime = audioTime;
+            silenceMs = Math.max(0, silenceMs + missing);
+
+            if (missing < 500) {
+                stallMs = 0;
+                if (now - playingSince >= EMP_STABLE_MS) {
+                    retryCount = 0;
+                    lostSince = 0;
+                }
+                return;
+            }
+
+            stallMs += missing;
+            if (silenceMs > EMP_MAX_SILENCE * 1000) {
+                beginReconnect(now - stallMs);
+            }
+        }
+
+        /**
+         * The signal is lost: close the old connection and open new ones
+         * until the stream is back, the time is up, or the listener stops.
+         */
+        function beginReconnect(since) {
+            if (isReconnecting) {
+                return;
+            }
+
+            stopMonitor();
+            isReconnecting = true;
+            isLivePlaying = false;
+            isStarting = true; // the page button means Stop meanwhile
+            // An unstable connection does not get a new time limit each time
+            lostSince = lostSince || since;
+
+            showTime();
+            playSilentWhileReconnecting(function() {
+                if (isReconnecting) {
+                    stopLiveSession(true, true);
+                }
+            });
+            scheduleAttempt();
+        }
+
+        function clearReconnectTimers() {
+            clearTimeout(retryTimer);
+            clearTimeout(attemptTimer);
+            retryTimer = null;
+            attemptTimer = null;
+        }
+
+        function cancelReconnect() {
+            clearReconnectTimers();
+            isReconnecting = false;
+            retryCount = 0;
+            lostSince = 0;
+        }
+
+        function scheduleAttempt() {
+            clearReconnectTimers();
+
+            var left = lostSince + EMP_RETRY_MS - Date.now();
+            if (left <= 0) {
+                stopLiveSession(true);
+                return;
+            }
+
+            var delay = EMP_RETRY_DELAYS[Math.min(retryCount, EMP_RETRY_DELAYS.length - 1)];
+            if (delay > 0) {
+                // Spread the listeners out after a server restart
+                delay += Math.random() * 1000;
+            }
+            retryCount++;
+            retryTimer = setTimeout(attemptReconnect, Math.min(delay, left));
+        }
+
+        function attemptReconnect() {
+            clearReconnectTimers();
+            if (Date.now() - lostSince >= EMP_RETRY_MS) {
+                stopLiveSession(true);
+                return;
+            }
+
+            var liveAudio = replaceAudioElement(true);
+
+            function failed() {
+                if (isReconnecting && liveAudio === audio) {
+                    attemptFailed();
+                }
+            }
+
+            attemptTimer = setTimeout(failed, EMP_ATTEMPT_MS);
+
+            var playPromise = liveAudio.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+                playPromise.catch(failed);
+            }
+        }
+
+        function attemptFailed() {
+            replaceAudioElement(false); // closes the failed connection
+            scheduleAttempt();
+        }
+
+        // The network is back: do not wait for the next scheduled attempt
+        window.addEventListener('online', function() {
+            if (isReconnecting) {
+                attemptReconnect();
+            }
+        });
 
         /**
          * Start a fresh live session.
@@ -537,14 +747,22 @@ jQuery(document).ready(function($) {
                 // 'playing' also fires after a short network interruption:
                 // start the timer only when a new session begins.
                 var isNewSession = !isLivePlaying;
+                var isRestored = isReconnecting;
 
+                clearReconnectTimers();
+                isReconnecting = false;
                 isStarting = false;
                 isLivePlaying = true;
 
                 renderPauseButton();
                 if (isNewSession) {
                     dropSilentAudio();
-                    startTimer();
+                    startMonitor();
+                    if (isRestored) {
+                        showTime(); // same listening session: keep counting
+                    } else {
+                        startTimer();
+                    }
                 }
                 setMediaSessionPlayingState();
             });
@@ -564,20 +782,29 @@ jQuery(document).ready(function($) {
                     return;
                 }
 
-                if (isStopping || isStarting) {
+                // At the end of a lost stream the browser also reports "pause";
+                // the "ended" event that follows takes care of it.
+                if (isStopping || isStarting || audioEl.ended) {
                     return;
                 }
 
                 stopLiveSession(true, true);
             });
 
-            // Any playback error also goes to a clean STOP state.
+            // Connection lost while listening: reconnect.
+            // Play that never started: clean STOP state.
             $(audioEl).on('error.empLive ended.empLive', function() {
                 if (boundSessionId !== sessionId) {
                     return;
                 }
 
-                stopLiveSession(true);
+                if (isReconnecting) {
+                    attemptFailed();
+                } else if (isLivePlaying) {
+                    beginReconnect(Date.now());
+                } else {
+                    stopLiveSession(true);
+                }
             });
         }
 

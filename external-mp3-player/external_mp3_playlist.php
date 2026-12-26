@@ -3,7 +3,7 @@
  * Plugin Name:       External MP3 Player
  * Plugin URI:        https://github.com/pavtheod/external-mp3-player
  * Description:       Live stream player and MP3 archive playlists for WordPress.
- * Version:           4.0.1
+ * Version:           4.1.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Pavlos Theodorou
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Prevent direct file access
 }
 
-define( 'EMP_VERSION', '4.0.1' );
+define( 'EMP_VERSION', '4.1.0' );
 
 // getID3 reads the track titles. WordPress or another plugin may already
 // have loaded its own copy, so check first to avoid loading it twice.
@@ -69,6 +69,18 @@ function emp_enqueue_assets() {
         array( 'jquery' ),
         $assets_version,
         true
+    );
+
+    $settings = emp_get_settings();
+    wp_add_inline_script(
+        'external-mp3-player',
+        'window.empSettings = ' . wp_json_encode(
+            array(
+                'maxSilence'   => $settings['max_silence'],
+                'retryMinutes' => $settings['retry_minutes'],
+            )
+        ) . ';',
+        'before'
     );
 }
 add_action( 'wp_enqueue_scripts', 'emp_enqueue_assets' );

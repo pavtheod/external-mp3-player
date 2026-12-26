@@ -27,6 +27,8 @@ New versions then appear on the WordPress **Plugins** page, like any other plugi
 
 It works like a real radio. **Stop** closes the connection. **Play** connects again to what is being broadcast at that moment, and never continues old audio. The same happens with the buttons on the phone's lock screen.
 
+If the signal is lost, for example in a tunnel, the player continues by itself. After more than 15 seconds of silence in total, it reconnects to the live broadcast. Without a signal it keeps trying for 5 minutes. You can change both times in the settings.
+
 ## Playlist player
 
 ```

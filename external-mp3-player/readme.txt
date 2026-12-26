@@ -1,7 +1,7 @@
 === External MP3 Player ===
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 4.0.1
+Stable tag: 4.1.0
 License: GPLv2 or later
 
 Live stream player and MP3 archive playlists for WordPress.
@@ -12,6 +12,11 @@ Live stream player and MP3 archive playlists for WordPress.
 3. Copy one of the shortcodes into a page.
 
 == Changelog ==
+= 4.1.0 =
+* Live player: when the signal is lost, it reconnects by itself and shows "Reconnecting…".
+* New settings: seconds of silence before returning to live, and how long to keep trying.
+* The settings page has a separate tab with your MP3 folders.
+
 = 4.0.1 =
 * Multisite: the automatic web address of the MP3 folder is now correct on every site of the network.
 

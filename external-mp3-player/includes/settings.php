@@ -26,9 +26,12 @@ function emp_default_folder() {
     return trailingslashit( wp_normalize_path( ABSPATH ) ) . 'audio_mp3/';
 }
 
-/** Automatic address of the folder above. */
+/**
+ * Automatic address of the folder above. In a multisite network all sites
+ * share the same folder, so the address is always that of the main site.
+ */
 function emp_default_url() {
-    return trailingslashit( site_url( '/audio_mp3' ) );
+    return trailingslashit( network_site_url( '/audio_mp3' ) );
 }
 
 /**

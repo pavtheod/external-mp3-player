@@ -1,6 +1,6 @@
 jQuery(document).ready(function($) {
 
-    // VERSION: 4.1.0
+    // VERSION: 4.1.1
     // Fix:
     // 1. Chrome-safe TRUE LIVE stop/restart on page button
     // 2. Android/Chrome media controls now use the SAME true-live logic
@@ -342,6 +342,7 @@ jQuery(document).ready(function($) {
         var stallMs = 0;          // the present silence only
         var lastWallTime = 0;
         var lastAudioTime = 0;
+        var mediaShowsLost = false; // lock screen currently says "Reconnecting"
 
         var playerId = ++empPlayerIdCounter;
 
@@ -375,8 +376,16 @@ jQuery(document).ready(function($) {
             $timerDisplay.text('00:00');
         }
 
+        function isSignalLost() {
+            return isReconnecting || stallMs >= 3000;
+        }
+
         function showTime() {
-            if (isReconnecting || stallMs >= 3000) {
+            // Keep the lock screen in step with the page
+            if (mediaShowsLost !== isSignalLost() && empMediaSessionOwnerId === playerId) {
+                updateMediaInfo();
+            }
+            if (isSignalLost()) {
                 $timerDisplay.text('Reconnecting\u2026');
                 return;
             }
@@ -417,6 +426,23 @@ jQuery(document).ready(function($) {
             }
         }
 
+        /**
+         * Title on the lock screen. The second line says "Reconnecting"
+         * while the signal is lost.
+         */
+        function updateMediaInfo() {
+            mediaShowsLost = isSignalLost();
+            try {
+                if (typeof MediaMetadata !== 'undefined') {
+                    navigator.mediaSession.metadata = new MediaMetadata({
+                        title: mediaTitle,
+                        artist: mediaShowsLost ? 'Reconnecting\u2026' : mediaArtist,
+                        album: mediaAlbum
+                    });
+                }
+            } catch (e) {}
+        }
+
         function setupMediaSession() {
             if (!('mediaSession' in navigator)) {
                 return;
@@ -424,15 +450,7 @@ jQuery(document).ready(function($) {
 
             empMediaSessionOwnerId = playerId;
 
-            try {
-                if (typeof MediaMetadata !== 'undefined') {
-                    navigator.mediaSession.metadata = new MediaMetadata({
-                        title: mediaTitle,
-                        artist: mediaArtist,
-                        album: mediaAlbum
-                    });
-                }
-            } catch (e) {}
+            updateMediaInfo();
 
             // Make Android/Chrome media controls follow the SAME logic
             // as the page button.

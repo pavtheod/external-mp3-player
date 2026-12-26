@@ -1,0 +1,209 @@
+<?php
+/**
+ * Settings page: where the MP3 files are.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+    exit;
+}
+
+/**
+ * Saved settings. Empty values mean "automatic".
+ *
+ * @return array
+ */
+function emp_get_settings() {
+    $saved = get_option( 'emp_settings', array() );
+    $saved = is_array( $saved ) ? $saved : array();
+    return array(
+        'folder' => isset( $saved['folder'] ) ? (string) $saved['folder'] : '',
+        'url'    => isset( $saved['url'] ) ? (string) $saved['url'] : '',
+    );
+}
+
+/** Automatic folder: "audio_mp3", next to the WordPress files. */
+function emp_default_folder() {
+    return trailingslashit( wp_normalize_path( ABSPATH ) ) . 'audio_mp3/';
+}
+
+/** Automatic address of the folder above. */
+function emp_default_url() {
+    return trailingslashit( site_url( '/audio_mp3' ) );
+}
+
+/**
+ * Folder on the server. Order: wp-config.php constant, settings, automatic.
+ *
+ * @return string
+ */
+function emp_get_main_folder() {
+    if ( defined( 'EMP_MAIN_FOLDER' ) ) {
+        return EMP_MAIN_FOLDER;
+    }
+    $settings = emp_get_settings();
+    return '' !== $settings['folder'] ? $settings['folder'] : emp_default_folder();
+}
+
+/**
+ * Web address of the folder. Same order as above.
+ *
+ * @return string
+ */
+function emp_get_base_url() {
+    if ( defined( 'EMP_BASE_URL' ) ) {
+        return EMP_BASE_URL;
+    }
+    $settings = emp_get_settings();
+    return '' !== $settings['url'] ? $settings['url'] : emp_default_url();
+}
+
+/**
+ * Clean the values before saving.
+ *
+ * @param mixed $input Submitted values.
+ * @return array
+ */
+function emp_sanitize_settings( $input ) {
+    $input  = is_array( $input ) ? $input : array();
+    $folder = isset( $input['folder'] ) && is_string( $input['folder'] ) ? sanitize_text_field( $input['folder'] ) : '';
+    $url    = isset( $input['url'] ) && is_string( $input['url'] ) ? esc_url_raw( trim( $input['url'] ), array( 'http', 'https' ) ) : '';
+
+    return array(
+        'folder' => '' !== $folder ? trailingslashit( wp_normalize_path( $folder ) ) : '',
+        'url'    => '' !== $url ? trailingslashit( $url ) : '',
+    );
+}
+
+add_action(
+    'admin_init',
+    function () {
+        register_setting(
+            'emp_settings_group',
+            'emp_settings',
+            array(
+                'type'              => 'array',
+                'sanitize_callback' => 'emp_sanitize_settings',
+                'default'           => array(),
+            )
+        );
+    }
+);
+
+add_action(
+    'admin_menu',
+    function () {
+        add_options_page( 'External MP3 Player', 'External MP3 Player', 'manage_options', 'external-mp3-player', 'emp_render_settings_page' );
+    }
+);
+
+add_filter(
+    'plugin_action_links_' . plugin_basename( dirname( __DIR__ ) . '/external_mp3_playlist.php' ),
+    function ( $links ) {
+        array_unshift( $links, '<a href="' . esc_url( admin_url( 'options-general.php?page=external-mp3-player' ) ) . '">Settings</a>' );
+        return $links;
+    }
+);
+
+/**
+ * Count MP3 files per folder (path relative to the main folder => files).
+ *
+ * @param string $folder Main folder.
+ * @return array
+ */
+function emp_count_mp3_files( $folder ) {
+    $counts = array();
+    try {
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator( $folder, FilesystemIterator::SKIP_DOTS ),
+            RecursiveIteratorIterator::LEAVES_ONLY,
+            RecursiveIteratorIterator::CATCH_GET_CHILD
+        );
+        foreach ( $files as $file ) {
+            if ( 'mp3' === strtolower( $file->getExtension() ) ) {
+                $name            = '/' . ltrim( wp_normalize_path( $files->getSubPath() ) . '/', '/' );
+                $counts[ $name ] = isset( $counts[ $name ] ) ? $counts[ $name ] + 1 : 1;
+            }
+        }
+    } catch ( Exception $e ) {
+        return $counts;
+    }
+    ksort( $counts, SORT_NATURAL | SORT_FLAG_CASE );
+    return $counts;
+}
+
+/** Print the settings page. */
+function emp_render_settings_page() {
+    if ( ! current_user_can( 'manage_options' ) ) {
+        return;
+    }
+
+    $settings      = emp_get_settings();
+    $folder        = emp_get_main_folder();
+    $folder_found  = is_dir( $folder );
+    $counts        = $folder_found ? emp_count_mp3_files( $folder ) : array();
+    $folder_locked = defined( 'EMP_MAIN_FOLDER' );
+    $url_locked    = defined( 'EMP_BASE_URL' );
+    $example       = $counts ? (string) array_key_first( $counts ) : '/my-folder/';
+    ?>
+    <div class="wrap">
+        <h1>External MP3 Player</h1>
+
+        <h2>Status</h2>
+        <?php if ( $folder_found && $counts ) : ?>
+            <div class="notice notice-success inline"><p><strong>Everything is ready.</strong> Found <?php echo (int) array_sum( $counts ); ?> MP3 files in <code><?php echo esc_html( $folder ); ?></code></p></div>
+        <?php elseif ( $folder_found ) : ?>
+            <div class="notice notice-warning inline"><p>The folder <code><?php echo esc_html( $folder ); ?></code> exists, but it has no MP3 files yet.</p></div>
+        <?php else : ?>
+            <div class="notice notice-warning inline"><p>The folder <code><?php echo esc_html( $folder ); ?></code> was not found. You need it only for MP3 playlists. The live player works without it.</p></div>
+        <?php endif; ?>
+
+        <h2>MP3 folder</h2>
+        <p>Leave both fields empty if your MP3 files are in a folder named <code>audio_mp3</code>, next to the WordPress files.</p>
+        <form method="post" action="options.php">
+            <?php settings_fields( 'emp_settings_group' ); ?>
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row"><label for="emp-folder">Folder on the server</label></th>
+                    <td>
+                        <input type="text" id="emp-folder" class="large-text code" name="emp_settings[folder]" value="<?php echo esc_attr( $settings['folder'] ); ?>" placeholder="<?php echo esc_attr( emp_default_folder() ); ?>"<?php wp_readonly( $folder_locked ); ?>>
+                        <?php if ( $folder_locked ) : ?>
+                            <p class="description">This value is set in <code>wp-config.php</code>, so the field above is not used.</p>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row"><label for="emp-url">Web address of the folder</label></th>
+                    <td>
+                        <input type="url" id="emp-url" class="large-text code" name="emp_settings[url]" value="<?php echo esc_attr( $settings['url'] ); ?>" placeholder="<?php echo esc_attr( emp_default_url() ); ?>"<?php wp_readonly( $url_locked ); ?>>
+                        <?php if ( $url_locked ) : ?>
+                            <p class="description">This value is set in <code>wp-config.php</code>, so the field above is not used.</p>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+            </table>
+            <?php submit_button(); ?>
+        </form>
+
+        <h2>Shortcodes</h2>
+        <p>Copy a shortcode into any page or post.</p>
+        <p><strong>Live stream</strong><br>
+        <code>[external_mp3_live stream_url="https://example.com/stream" title="My Radio"]</code></p>
+        <p>Every Play connects to what is being broadcast at that moment.</p>
+        <p><strong>MP3 playlist</strong><br>
+        <code>[external_mp3_playlist folder="<?php echo esc_html( $example ); ?>"]</code></p>
+        <p>For more than one folder, separate them with commas: <code>folder="/one/,/two/"</code></p>
+
+        <?php if ( $counts ) : ?>
+            <h2>Your folders</h2>
+            <table class="widefat striped" style="max-width:600px">
+                <thead><tr><th>Folder</th><th>MP3 files</th></tr></thead>
+                <tbody>
+                <?php foreach ( $counts as $name => $count ) : ?>
+                    <tr><td><code><?php echo esc_html( $name ); ?></code></td><td><?php echo (int) $count; ?></td></tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
+        <?php endif; ?>
+    </div>
+    <?php
+}

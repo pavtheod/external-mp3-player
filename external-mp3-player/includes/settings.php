@@ -20,8 +20,28 @@ function emp_get_settings() {
         'url'           => isset( $saved['url'] ) ? (string) $saved['url'] : '',
         'max_silence'   => emp_clean_number( isset( $saved['max_silence'] ) ? $saved['max_silence'] : '', 5, 120, 15 ),
         'retry_minutes' => emp_clean_number( isset( $saved['retry_minutes'] ) ? $saved['retry_minutes'] : '', 1, 60, 5 ),
+        'keep_playing'  => emp_clean_choice( isset( $saved['keep_playing'] ) ? $saved['keep_playing'] : '' ),
     );
 }
+
+/**
+ * Who gets the bar that keeps playing between pages. Anything unknown is off.
+ *
+ * @param mixed $value Value to check.
+ * @return string
+ */
+function emp_clean_choice( $value ) {
+    return in_array( $value, array( 'admins', 'everyone' ), true ) ? $value : 'off';
+}
+
+/** Saved pages still contain the old settings: clear this site's WP Rocket cache. */
+function emp_clear_page_cache() {
+    if ( function_exists( 'rocket_clean_domain' ) ) {
+        rocket_clean_domain();
+    }
+}
+add_action( 'add_option_emp_settings', 'emp_clear_page_cache' );
+add_action( 'update_option_emp_settings', 'emp_clear_page_cache' );
 
 /**
  * Whole number within limits, or the default when nothing valid is given.
@@ -94,6 +114,7 @@ function emp_sanitize_settings( $input ) {
         'url'           => '' !== $url ? trailingslashit( $url ) : '',
         'max_silence'   => emp_clean_number( isset( $input['max_silence'] ) ? $input['max_silence'] : '', 5, 120, 15 ),
         'retry_minutes' => emp_clean_number( isset( $input['retry_minutes'] ) ? $input['retry_minutes'] : '', 1, 60, 5 ),
+        'keep_playing'  => emp_clean_choice( isset( $input['keep_playing'] ) ? $input['keep_playing'] : '' ),
     );
 }
 
@@ -232,6 +253,30 @@ function emp_render_settings_page() {
                     </td>
                 </tr>
             </table>
+
+            <h2>Live player: keep playing between pages</h2>
+            <p>After a listener presses Play, a bar stays at the bottom of the screen and the live stream continues while they visit other pages of this site. MP3 playlists are not affected.</p>
+            <table class="form-table" role="presentation">
+                <tr>
+                    <th scope="row">Show the bar to</th>
+                    <td>
+                        <fieldset>
+                            <legend class="screen-reader-text">Show the bar to</legend>
+                            <?php
+                            $choices = array(
+                                'off'      => 'Nobody (off)',
+                                'admins'   => 'Administrators only, for testing',
+                                'everyone' => 'Everyone',
+                            );
+                            foreach ( $choices as $value => $text ) :
+                                ?>
+                                <label><input type="radio" name="emp_settings[keep_playing]" value="<?php echo esc_attr( $value ); ?>"<?php checked( $settings['keep_playing'], $value ); ?>> <?php echo esc_html( $text ); ?></label><br>
+                            <?php endforeach; ?>
+                        </fieldset>
+                        <p class="description">To test, choose the second option and open your site while you are logged in. Visitors will see no change.</p>
+                    </td>
+                </tr>
+            </table>
             <?php submit_button(); ?>
         </form>
 
@@ -240,6 +285,7 @@ function emp_render_settings_page() {
         <p><strong>Live stream</strong><br>
         <code>[external_mp3_live stream_url="https://example.com/stream" title="My Radio"]</code></p>
         <p>Every Play connects to what is being broadcast at that moment.</p>
+        <p>Optional: <code>label="English"</code> gives the stream a short name for the list in the bar. Without it, the list shows the title.</p>
         <p><strong>MP3 playlist</strong><br>
         <code>[external_mp3_playlist folder="<?php echo esc_html( $example ); ?>"]</code></p>
         <p>For more than one folder, separate them with commas: <code>folder="/one/,/two/"</code></p>

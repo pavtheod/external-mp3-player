@@ -1,7 +1,7 @@
 === External MP3 Player ===
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 4.1.1
+Stable tag: 4.2.0
 License: GPLv2 or later
 
 Live stream player and MP3 archive playlists for WordPress.
@@ -12,6 +12,11 @@ Live stream player and MP3 archive playlists for WordPress.
 3. Copy one of the shortcodes into a page.
 
 == Changelog ==
+= 4.2.0 =
+* New option, off by default: a bar keeps the live stream playing while the listener visits other pages of the site.
+* New optional shortcode setting for live streams: label="English", a short name for the list in the bar.
+* Saving the settings also clears the site's WP Rocket cache, if WP Rocket is installed.
+
 = 4.1.1 =
 * The phone's lock screen also shows "Reconnecting…" while the signal is lost.
 

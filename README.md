@@ -22,12 +22,19 @@ New versions then appear on the WordPress **Plugins** page, like any other plugi
 | Option | Meaning |
 |---|---|
 | `stream_url` | The address of the live stream (required) |
+| `label` | Short name for the list in the bar, for example `English` |
 | `title` | Text shown below the player and on the phone's lock screen |
 | `autoplay` | `true` or `false`. Many browsers block autoplay |
 
 It works like a real radio. **Stop** closes the connection. **Play** connects again to what is being broadcast at that moment, and never continues old audio. The same happens with the buttons on the phone's lock screen.
 
 If the signal is lost, for example in a tunnel, the player continues by itself. After more than 15 seconds of silence in total, it reconnects to the live broadcast. Without a signal it keeps trying for 5 minutes. You can change both times in the settings.
+
+### Keep playing between pages
+
+Optional, and off by default. After Play, a bar stays at the bottom of the screen and the stream continues while the listener visits other pages of the same site. Turn it on in the settings, first for administrators only if you want to test it.
+
+Pages open in a frame, so the site must not send the `X-Frame-Options: DENY` header.
 
 ## Playlist player
 

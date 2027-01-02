@@ -1,6 +1,6 @@
 jQuery(document).ready(function($) {
 
-    // VERSION: 4.1.1
+    // VERSION: 4.2.0
     // Fix:
     // 1. Chrome-safe TRUE LIVE stop/restart on page button
     // 2. Android/Chrome media controls now use the SAME true-live logic
@@ -15,6 +15,8 @@ jQuery(document).ready(function($) {
     //    audio: Play always opens a new live connection.
     // 7. (4.1.0) Lost signal: wait for a short silence, then reconnect to the
     //    live point by itself. Only the listener's Stop ends the session.
+    // 8. (4.2.0) Optional bar that keeps playing between pages. The bar has no
+    //    audio of its own: it only uses the window.empLive interface below.
 
     var empPlayerIdCounter = 0;
     var empMediaSessionOwnerId = null;
@@ -33,6 +35,25 @@ jQuery(document).ready(function($) {
     var EMP_ATTEMPT_MS = 15000;
     // A connection counts as good again after playing this long
     var EMP_STABLE_MS = 10000;
+
+    // This page was opened by the bar, above the page that is playing. Its
+    // live buttons then control that page, and no second live player starts.
+    var empBarAbove = null;
+    try {
+        if (window.frameElement && window.frameElement.id === 'emp-page-frame') {
+            empBarAbove = window.parent.empBar || null;
+        }
+    } catch (e) {}
+
+    // Interface for the bar. It exists only where the option is on.
+    var empLive = null;
+    if (empConfig.keepPlaying && !empBarAbove) {
+        empLive = {
+            players: [],
+            onChange: null, // the bar sets this
+            add: addLivePlayer
+        };
+    }
 
     function safeSetActionHandler(action, handler) {
         if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setActionHandler !== 'function') {
@@ -236,6 +257,11 @@ jQuery(document).ready(function($) {
                 $(this).trigger('emp-stop-live');
             }
         });
+
+        // 3. The live player of the page below, when the bar opened this one
+        if (empBarAbove) {
+            empBarAbove.stopLive();
+        }
     }
 
     /**
@@ -304,8 +330,8 @@ jQuery(document).ready(function($) {
      * Initialise all live stream players.
      * Behavior: TRUE LIVE STOP / FRESH RECONNECT
      */
-    $('.emp-live-stream-player').each(function() {
-        var $player       = $(this);
+    function initLivePlayer(element) {
+        var $player       = $(element);
         var $initialAudio = $player.find('audio.emp-live-audio').first();
         var $playBtn      = $player.find('.play-pause-btn');
         var $volumeSlider = $player.find('.volume-slider');
@@ -363,6 +389,43 @@ jQuery(document).ready(function($) {
             $player.data('emp-album') ||
             '';
 
+        // Tell the bar, if there is one, that something changed
+        function notifyBar() {
+            if (empLive && empLive.onChange) {
+                empLive.onChange(barPlayer);
+            }
+        }
+
+        // What the bar may see and do. All the work stays in this file.
+        var barPlayer = {
+            url: streamUrl,
+            title: $player.attr('data-emp-title') || '',
+            label: $player.attr('data-emp-label') || '',
+            start: function() {
+                startLiveSession();
+            },
+            stop: function() {
+                stopLiveSession(true);
+            },
+            // Stop, and also give back the phone's media controls
+            release: function() {
+                stopLiveSession(false);
+            },
+            state: function() {
+                if (isSignalLost()) {
+                    return 'reconnecting';
+                }
+                return isLivePlaying ? 'playing' : (isStarting ? 'connecting' : 'stopped');
+            },
+            elapsed: function() {
+                return elapsedSeconds;
+            },
+            setVolume: function(value) {
+                $volumeSlider.val(value);
+                applyVolume(audio);
+            }
+        };
+
         function renderPlayButton() {
             $playBtn.html('<span class="icon">&#9658;</span>');
         }
@@ -385,6 +448,7 @@ jQuery(document).ready(function($) {
             if (mediaShowsLost !== isSignalLost() && empMediaSessionOwnerId === playerId) {
                 updateMediaInfo();
             }
+            notifyBar();
             if (isSignalLost()) {
                 $timerDisplay.text('Reconnecting\u2026');
                 return;
@@ -554,6 +618,7 @@ jQuery(document).ready(function($) {
             // Replace with an empty shell so the next Play is always
             // a fresh live session.
             replaceAudioElement(false, keepControls);
+            notifyBar();
         }
 
         /**
@@ -737,6 +802,7 @@ jQuery(document).ready(function($) {
 
             var liveAudio = replaceAudioElement(true);
             setMediaSessionPlayingState();
+            notifyBar();
 
             var playPromise = liveAudio.play();
 
@@ -783,6 +849,7 @@ jQuery(document).ready(function($) {
                     }
                 }
                 setMediaSessionPlayingState();
+                notifyBar();
             });
 
             // Another player asked this one to stop
@@ -846,11 +913,54 @@ jQuery(document).ready(function($) {
             applyVolume(audio);
         });
 
+        if (empLive) {
+            empLive.players.push(barPlayer);
+        }
+
         // Autoplay
         var autoplay = $player.data('emp-autoplay');
         if (String(autoplay) === 'true') {
             startLiveSession();
         }
-    });
+    }
+
+    /**
+     * A stream that exists only on a page opened by the bar: give it its own
+     * hidden player here, so that it uses exactly the same code.
+     */
+    function addLivePlayer(url, title, label) {
+        var $player = $('<div class="emp-live-stream-player"></div>').attr({
+            'data-emp-title': title,
+            'data-emp-label': label
+        });
+
+        $player.append(
+            $('<audio class="emp-live-audio" preload="none"></audio>').attr('src', url),
+            '<button type="button" class="play-pause-btn"></button>',
+            '<input type="range" class="volume-slider" min="0" max="1" step="0.01" value="1">',
+            '<span class="live-timer"></span>'
+        );
+        $player[0].style.setProperty('display', 'none', 'important');
+        $player.appendTo(document.body);
+        initLivePlayer($player[0]);
+
+        return empLive.players[empLive.players.length - 1];
+    }
+
+    // The bar must be listening before a player with autoplay starts
+    if (empLive) {
+        window.empLive = empLive;
+        if (window.empBar) {
+            window.empBar.connect();
+        }
+    }
+
+    if (empBarAbove) {
+        empBarAbove.bind(window);
+    } else {
+        $('.emp-live-stream-player').each(function() {
+            initLivePlayer(this);
+        });
+    }
 
 });

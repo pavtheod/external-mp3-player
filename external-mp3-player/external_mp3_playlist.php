@@ -3,7 +3,7 @@
  * Plugin Name:       External MP3 Player
  * Plugin URI:        https://github.com/pavtheod/external-mp3-player
  * Description:       Live stream player and MP3 archive playlists for WordPress.
- * Version:           4.1.1
+ * Version:           4.2.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Pavlos Theodorou
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Prevent direct file access
 }
 
-define( 'EMP_VERSION', '4.1.1' );
+define( 'EMP_VERSION', '4.2.0' );
 
 // getID3 reads the track titles. WordPress or another plugin may already
 // have loaded its own copy, so check first to avoid loading it twice.
@@ -71,19 +71,61 @@ function emp_enqueue_assets() {
         true
     );
 
-    $settings = emp_get_settings();
+    $settings  = emp_get_settings();
+    $js_config = array(
+        'maxSilence'   => $settings['max_silence'],
+        'retryMinutes' => $settings['retry_minutes'],
+    );
+
+    // The bar that keeps playing between pages (off unless chosen in Settings)
+    if ( emp_bar_is_on() ) {
+        $js_config['keepPlaying'] = true;
+        wp_enqueue_script(
+            'external-mp3-player-bar',
+            $plugin_url . 'assets/persistent-bar.js',
+            array( 'external-mp3-player' ),
+            $assets_version,
+            true
+        );
+    }
+
     wp_add_inline_script(
         'external-mp3-player',
-        'window.empSettings = ' . wp_json_encode(
-            array(
-                'maxSilence'   => $settings['max_silence'],
-                'retryMinutes' => $settings['retry_minutes'],
-            )
-        ) . ';',
+        'window.empSettings = ' . wp_json_encode( $js_config ) . ';',
         'before'
     );
 }
 add_action( 'wp_enqueue_scripts', 'emp_enqueue_assets' );
+
+/**
+ * Should this visitor get the bar on this page?
+ *
+ * @return bool
+ */
+function emp_bar_is_on() {
+    $settings = emp_get_settings();
+
+    if ( 'everyone' !== $settings['keep_playing']
+        && ! ( 'admins' === $settings['keep_playing'] && current_user_can( 'manage_options' ) ) ) {
+        return false;
+    }
+
+    // Stay out of the Customizer and of visual page editors.
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only checks the kind of page.
+    return ! is_customize_preview() && ! isset( $_GET['fb-edit'] ) && ! isset( $_GET['builder'] );
+}
+
+// WP Rocket "Delay JavaScript": the bar must be ready before the first tap.
+add_filter(
+    'rocket_delay_js_exclusions',
+    function ( $list ) {
+        $list = (array) $list;
+        if ( 'off' !== emp_get_settings()['keep_playing'] ) {
+            $list[] = 'external-mp3-player/assets/persistent-bar.js';
+        }
+        return $list;
+    }
+);
 
 // -------------------------------------------------------------------------
 // HELPER FUNCTIONS
@@ -259,6 +301,7 @@ function emp_live_stream_shortcode( $atts ) {
             'stream_url' => '',
             'autoplay'   => 'false',
             'title'      => '',
+            'label'      => '',
         ),
         $atts,
         'external_mp3_live'
@@ -272,6 +315,11 @@ function emp_live_stream_shortcode( $atts ) {
 
     // Title for the phone's lock-screen / system media controls
     $title_attr = ( $atts['title'] !== '' ) ? ' data-emp-title="' . esc_attr( $atts['title'] ) . '"' : '';
+
+    // Short name for the stream list in the bar, for example a language
+    if ( $atts['label'] !== '' ) {
+        $title_attr .= ' data-emp-label="' . esc_attr( $atts['label'] ) . '"';
+    }
 
     // Outer wrapper
     $html  = '<div class="emp-live-stream-block">';
